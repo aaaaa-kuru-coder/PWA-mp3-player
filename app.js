@@ -97,6 +97,12 @@ const V4_PREFIX = 'local-mp3-player:v4:';
 const V3_PREFIX = 'local-mp3-player:v3:';
 const LEGACY_PREFIX = 'local-mp3-player:v2:';
 
+//有音窓の解析に関する定数
+const ANALYSIS_WINDOW_MS = 100;
+const MIN_ACTIVE_WINDOWS = 100;
+const MAX_ACTIVE_WINDOWS = 600;
+const LIVE_ANALYSIS_MAX_SECONDS = 20;
+
 let directoryHandle = null;
 let tracks = [];
 let sortedTracks = [];
@@ -702,19 +708,23 @@ function analyzeDecodedBuffer(buffer) {
   const stride = Math.max(1, Math.ceil(buffer.length / frameBudget));
   const windowFrames = Math.max(1, Math.round(buffer.sampleRate * 0.20));
   const windows = [];
-  let winSum = 0, winCount = 0, currentWin = 0;
-  let sumSq = 0, count = 0, peak = 0;
-  for (let i = 0; i < buffer.length; i += stride) {
-    let sq = 0;
-    for (const ch of channels) { const v = ch[i] || 0; const a = Math.abs(v); if (a > peak) peak = a; sq += v*v; }
-    sq /= channels.length;
-    sumSq += sq; count++;
-    const w = Math.floor(i / windowFrames);
-    if (w !== currentWin && winCount) { windows.push(linToDb(Math.sqrt(winSum / winCount))); winSum = 0; winCount = 0; currentWin = w; }
-    winSum += sq; winCount++;
-  }
-  if (winCount) windows.push(linToDb(Math.sqrt(winSum / winCount)));
-  return statsFromSamples({sumSq,count,peak}, windows);
+  // let winSum = 0, winCount = 0, currentWin = 0;
+  // let sumSq = 0, count = 0, peak = 0;
+  // for (let i = 0; i < buffer.length; i += stride) {
+  //   let sq = 0;
+  //   for (const ch of channels) { const v = ch[i] || 0; const a = Math.abs(v); if (a > peak) peak = a; sq += v*v; }
+  //   sq /= channels.length;
+  //   sumSq += sq; count++;
+  //   const w = Math.floor(i / windowFrames);
+  //   if (w !== currentWin && winCount) { windows.push(linToDb(Math.sqrt(winSum / winCount))); winSum = 0; winCount = 0; currentWin = w; }
+  //   winSum += sq; winCount++;
+  // }
+  // if (winCount) windows.push(linToDb(Math.sqrt(winSum / winCount)));
+  const windows = extractActiveWindows(buffer);
+  return {
+    ...statsFromSamples({ sumSq, count, peak }, windows),
+    activeWindows: windows
+  };
 }
 async function analyzeFullFile(file, runId) {
   ensureAudioGraph();
@@ -909,6 +919,73 @@ function compressorStaticDb(x, c = currentCompressorConfig()) {
   }
   return y + Number(c.makeup || 0);
 }
+
+
+
+
+function extractActiveWindows(buffer) {
+  const channels = Array.from(
+    { length: buffer.numberOfChannels },
+    (_, i) => buffer.getChannelData(i)
+  );
+
+  const windowFrames = Math.max(
+    1,
+    Math.round(buffer.sampleRate * ANALYSIS_WINDOW_MS / 1000)
+  );
+
+  const totalWindows = Math.ceil(buffer.length / windowFrames);
+
+  // 極端に長い曲でも最大600窓程度に間引く
+  const windowStride = Math.max(
+    1,
+    Math.ceil(totalWindows / MAX_ACTIVE_WINDOWS)
+  );
+
+  const windows = [];
+
+  for (let w = 0; w < totalWindows; w += windowStride) {
+    const start = w * windowFrames;
+    const end = Math.min(buffer.length, start + windowFrames);
+
+    // 1窓あたりの計算量を抑える
+    const sampleStride = Math.max(
+      1,
+      Math.ceil((end - start) / 2000)
+    );
+
+    let sumSq = 0;
+    let count = 0;
+
+    for (let i = start; i < end; i += sampleStride) {
+      let sq = 0;
+
+      for (const ch of channels) {
+        const v = ch[i] || 0;
+        sq += v * v;
+      }
+
+      sumSq += sq / channels.length;
+      count++;
+    }
+
+    if (!count) continue;
+
+    const rms = Math.sqrt(sumSq / count);
+    const db = linToDb(rms);
+
+    if (
+      Number.isFinite(db) &&
+      db > ACTIVE_WINDOW_FLOOR_DB
+    ) {
+      windows.push(db);
+    }
+  }
+
+  return windows;
+}
+
+
 function decodedActiveWindows(buffer) {
   const channels = Array.from({length:buffer.numberOfChannels}, (_,i) => buffer.getChannelData(i));
   const windowFrames = Math.max(1, Math.round(buffer.sampleRate * 0.20));
@@ -957,13 +1034,24 @@ async function analyzeVisualizationLive(runId, seconds = 12) {
   return { windows, method:'live', duration:seconds };
 }
 function visualizationKey(t, file) { return trackKeyFor(t, file); }
+
 async function ensureVisualizationData(t = currentTrack, file = null) {
   if (!visualizationToggle.checked || !t) return;
   const runId = ++visualizationRunId;
   try {
     file = file || await ensureTrackFile(t);
     const key = visualizationKey(t, file);
-    let data = visualizationCache.get(key);
+    //let data = visualizationCache.get(key);
+
+    const cached = getCachedAnalysis(t, file);
+    if (cached?.activeWindows?.length) {
+      data = {
+        windows: cached.activeWindows,
+        method: cached.method,
+        duration: cached.duration
+      };
+    }
+    
     if (!data) {
       const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
       const fullSafe = file.size <= 24 * 1024 * 1024 && (!duration || duration <= 12 * 60);
@@ -981,6 +1069,7 @@ async function ensureVisualizationData(t = currentTrack, file = null) {
     setVisualizationStatus(err?.message || '可視化用の解析を完了できませんでした。', 'warn');
   }
 }
+
 function canvasSetup(canvas) {
   const cssW = Math.max(260, canvas.clientWidth || 320), cssH = Math.max(150, canvas.clientHeight || 180);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
