@@ -703,29 +703,41 @@ function statsFromSamples(samples, windowDb) {
   };
 }
 function analyzeDecodedBuffer(buffer) {
-  const channels = Array.from({length:buffer.numberOfChannels}, (_,i) => buffer.getChannelData(i));
+  const channels = Array.from(
+    { length: buffer.numberOfChannels },
+    (_, i) => buffer.getChannelData(i)
+  );
+  // 曲全体のRMS / Peak用。
+  // 全サンプルを総当たりせず、最大約55万点程度に間引く。
   const frameBudget = 550000;
-  const stride = Math.max(1, Math.ceil(buffer.length / frameBudget));
-  const windowFrames = Math.max(1, Math.round(buffer.sampleRate * 0.20));
-  const windows = [];
-  // let winSum = 0, winCount = 0, currentWin = 0;
-  // let sumSq = 0, count = 0, peak = 0;
-  // for (let i = 0; i < buffer.length; i += stride) {
-  //   let sq = 0;
-  //   for (const ch of channels) { const v = ch[i] || 0; const a = Math.abs(v); if (a > peak) peak = a; sq += v*v; }
-  //   sq /= channels.length;
-  //   sumSq += sq; count++;
-  //   const w = Math.floor(i / windowFrames);
-  //   if (w !== currentWin && winCount) { windows.push(linToDb(Math.sqrt(winSum / winCount))); winSum = 0; winCount = 0; currentWin = w; }
-  //   winSum += sq; winCount++;
-  // }
-  // if (winCount) windows.push(linToDb(Math.sqrt(winSum / winCount)));
+  const stride = Math.max(1,Math.ceil(buffer.length / frameBudget));
+  let sumSq = 0;
+  let count = 0;
+  let peak = 0;
+  
+  for (let i = 0; i < buffer.length; i += stride) {
+    let sq = 0;
+    for (const ch of channels) {
+      const v = ch[i] || 0;
+      peak = Math.max(peak,Math.abs(v));
+      sq += v * v;
+    }
+    sumSq += sq / channels.length;
+    count++;
+  }
+
+  // P30 / P50 / P90 と可視化は
+  // 共通の有音窓抽出を使う。
   const windows = extractActiveWindows(buffer);
   return {
-    ...statsFromSamples({ sumSq, count, peak }, windows),
+    ...statsFromSamples(
+      {sumSq, count,peak},
+      windows
+    ),
     activeWindows: windows
   };
 }
+
 async function analyzeFullFile(file, runId) {
   ensureAudioGraph();
   setAnalysisStatus('音量を解析中…（全体解析）');
