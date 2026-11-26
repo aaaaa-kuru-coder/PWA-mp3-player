@@ -745,26 +745,79 @@ async function waitForPlaying(timeoutMs = 4000) {
     audio.addEventListener('play', onPlay, { once:true });
   });
 }
-async function analyzeLiveSample(runId, seconds = 9) {
+
+
+async function analyzeLiveSample(runId) {
   ensureAudioGraph();
+
   const playing = await waitForPlaying();
   if (!playing) return null;
-  setAnalysisStatus(`音量を解析中…（長尺向け ${seconds}秒サンプル）`);
+
   const data = new Float32Array(analysisTap.fftSize);
-  const windows = []; let totalSum = 0, totalCount = 0, peak = 0;
+
+  const windows = [];
+  let totalSum = 0;
+  let totalCount = 0;
+  let peak = 0;
+
   const start = performance.now();
-  while ((performance.now() - start) < seconds * 1000 && runId === analysisRunId && currentTrack) {
+
+  while (
+    windows.length < MIN_ACTIVE_WINDOWS &&
+    performance.now() - start < LIVE_ANALYSIS_MAX_SECONDS * 1000 &&
+    runId === analysisRunId &&
+    currentTrack
+  ) {
     analysisTap.getFloatTimeDomainData(data);
+
     let sum = 0;
-    for (let i=0;i<data.length;i+=2) { const v=data[i]; sum += v*v; totalSum += v*v; totalCount++; peak=Math.max(peak,Math.abs(v)); }
-    const rms = Math.sqrt(sum / Math.ceil(data.length/2));
-    windows.push(linToDb(rms));
-    await new Promise(r => setTimeout(r, 180));
+    let count = 0;
+
+    for (let i = 0; i < data.length; i += 2) {
+      const v = data[i];
+      sum += v * v;
+
+      totalSum += v * v;
+      totalCount++;
+
+      peak = Math.max(peak, Math.abs(v));
+      count++;
+    }
+
+    if (count) {
+      const db = linToDb(Math.sqrt(sum / count));
+
+      if (
+        Number.isFinite(db) &&
+        db > ACTIVE_WINDOW_FLOOR_DB
+      ) {
+        windows.push(db);
+      }
+    }
+
+    await new Promise(
+      r => setTimeout(r, ANALYSIS_WINDOW_MS)
+    );
   }
-  if (runId !== analysisRunId) throw new DOMException('aborted','AbortError');
-  const stats = statsFromSamples({sumSq:totalSum,count:totalCount,peak}, windows);
-  return stats ? { ...stats, method:'live', duration:seconds } : null;
+
+  const stats = statsFromSamples(
+    {
+      sumSq: totalSum,
+      count: totalCount,
+      peak
+    },
+    windows
+  );
+
+  return {
+    ...stats,
+    activeWindows: windows,
+    method: 'live',
+    duration: (performance.now() - start) / 1000
+  };
 }
+
+
 async function analyzeFileAdaptive(t, file, runId) {
   const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
   const fullSafe = file.size <= 24 * 1024 * 1024 && (!duration || duration <= 12 * 60);
