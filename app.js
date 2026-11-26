@@ -1199,18 +1199,59 @@ function drawTransfer(canvas, cfg, bounds) {
   ctx.fillStyle='#d9a58d';ctx.fillText('入力 dB',w-48,h-10);ctx.save();ctx.translate(10,pad.t+48);ctx.rotate(-Math.PI/2);ctx.fillText('出力 dB',0,0);ctx.restore();
 }
 function redrawVisualizations() {
-  if (!visualizationToggle.checked || visualizationPanel.classList.contains('hidden') || !currentVisualization?.windows?.length) return;
-  const original=currentVisualization.windows;
-  const g=sliderToGain(gainSlider.value), gainDbAdj=linToDb(g);
-  const afterGain=original.map(x=>x+gainDbAdj);
-  const cfg=currentCompressorConfig();
-  const afterComp=afterGain.map(x=>compressorStaticDb(x,cfg));
-  const bounds=niceDbBounds([original,afterGain,afterComp]);
-  drawHistogram(histOriginal,original,bounds,'#fdba74');
-  drawHistogram(histGain,afterGain,bounds,'#fb923c');
-  drawHistogram(histCompressed,afterComp,bounds,'#f97316');
-  drawTransfer(transferCurve,cfg,bounds);
+  // if (!visualizationToggle.checked || visualizationPanel.classList.contains('hidden') || !currentVisualization?.windows?.length) return;
+  // const original=currentVisualization.windows;
+  // const g=sliderToGain(gainSlider.value), gainDbAdj=linToDb(g);
+  // const afterGain=original.map(x=>x+gainDbAdj);
+  // const cfg=currentCompressorConfig();
+  // const afterComp=afterGain.map(x=>compressorStaticDb(x,cfg));
+  // const bounds=niceDbBounds([original,afterGain,afterComp]);
+  // drawHistogram(histOriginal,original,bounds,'#fdba74');
+  // drawHistogram(histGain,afterGain,bounds,'#fb923c');
+  // drawHistogram(histCompressed,afterComp,bounds,'#f97316');
+  // drawTransfer(transferCurve,cfg,bounds);
+  const histogramBounds =niceDbBounds([original, afterGain, afterComp]);
+  const transferBounds = transferBoundsFromGainDistribution(afterGain);
+  
+  drawHistogram(histOriginal,original,
+                histogramBounds,'#fdba74');
+  drawHistogram(histGain,afterGain,
+                histogramBounds,'#fb923c');
+  drawHistogram(histCompressed,afterComp,
+                histogramBounds,'#f97316');
+  drawTransfer(transferCurve,cfg,transferBounds);
 }
+
+function transferBoundsFromGainDistribution(afterGain) {
+  const sorted = afterGain
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+
+  const p50 = percentile(sorted, 0.50);
+  const p90 = percentile(sorted, 0.90);
+
+  if (
+    !Number.isFinite(p50) ||
+    !Number.isFinite(p90)
+  ) {
+    return {
+      min: -80,
+      max: 0
+    };
+  }
+
+  const d = Math.abs(p90 - p50);
+
+  // 総表示幅 = |P90-P50| × 4
+  // P50を中心に置くので左右は2dずつ
+  const halfWidth = Math.max(5, 2 * d);
+
+  return {
+    min: p50 - halfWidth,
+    max: p50 + halfWidth
+  };
+}
+
 function clearArtwork() { if (artworkUrl) URL.revokeObjectURL(artworkUrl); artworkUrl = null; artwork.hidden = true; artwork.removeAttribute('src'); artworkPlaceholder.hidden = false; }
 function showArtwork(blob) { clearArtwork(); if (!blob) return; artworkUrl = URL.createObjectURL(blob); artwork.src = artworkUrl; artwork.hidden = false; artworkPlaceholder.hidden = true; }
 function updateMediaSession(t) {
