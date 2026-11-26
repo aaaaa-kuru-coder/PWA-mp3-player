@@ -1052,24 +1052,9 @@ function extractActiveWindows(buffer) {
 
 
 function decodedActiveWindows(buffer) {
-  const channels = Array.from({length:buffer.numberOfChannels}, (_,i) => buffer.getChannelData(i));
-  const windowFrames = Math.max(1, Math.round(buffer.sampleRate * 0.20));
-  const maxWindows = 6000;
-  const totalWindows = Math.ceil(buffer.length / windowFrames);
-  const windowStride = Math.max(1, Math.ceil(totalWindows / maxWindows));
-  const out = [];
-  for (let w = 0; w < totalWindows; w += windowStride) {
-    const start = w * windowFrames, end = Math.min(buffer.length, start + windowFrames);
-    const sampleStride = Math.max(1, Math.ceil((end - start) / 2200));
-    let sum = 0, count = 0;
-    for (let i = start; i < end; i += sampleStride) {
-      let sq = 0;
-      for (const ch of channels) { const v = ch[i] || 0; sq += v * v; }
-      sum += sq / channels.length; count++;
-    }
-    if (count) { const db = linToDb(Math.sqrt(sum / count)); if (Number.isFinite(db) && db > ACTIVE_WINDOW_FLOOR_DB) out.push(db); }
-  }
-  return out;
+  // 自動補正と可視化で
+  // 完全に同じ窓抽出ロジックを使う。
+  return extractActiveWindows(buffer);
 }
 async function analyzeVisualizationFull(file, runId) {
   ensureAudioGraph();
