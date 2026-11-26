@@ -1211,27 +1211,52 @@ function drawTransfer(canvas, cfg, bounds) {
   ctx.fillStyle='#d9a58d';ctx.fillText('入力 dB',w-48,h-10);ctx.save();ctx.translate(10,pad.t+48);ctx.rotate(-Math.PI/2);ctx.fillText('出力 dB',0,0);ctx.restore();
 }
 function redrawVisualizations() {
-  // if (!visualizationToggle.checked || visualizationPanel.classList.contains('hidden') || !currentVisualization?.windows?.length) return;
-  // const original=currentVisualization.windows;
-  // const g=sliderToGain(gainSlider.value), gainDbAdj=linToDb(g);
-  // const afterGain=original.map(x=>x+gainDbAdj);
-  // const cfg=currentCompressorConfig();
-  // const afterComp=afterGain.map(x=>compressorStaticDb(x,cfg));
-  // const bounds=niceDbBounds([original,afterGain,afterComp]);
-  // drawHistogram(histOriginal,original,bounds,'#fdba74');
-  // drawHistogram(histGain,afterGain,bounds,'#fb923c');
-  // drawHistogram(histCompressed,afterComp,bounds,'#f97316');
-  // drawTransfer(transferCurve,cfg,bounds);
-  const histogramBounds =niceDbBounds([original, afterGain, afterComp]);
-  const transferBounds = transferBoundsFromGainDistribution(afterGain);
+  if (!visualizationToggle.checked || visualizationPanel.classList.contains('hidden') || !currentVisualization?.windows?.length) {
+    return;
+  }
+
   
+  const original = currentVisualization.windows;// 共通解析で得た元音量分布
+  const g = sliderToGain(gainSlider.value);// 現在のGain
+  const gainDbAdj = linToDb(g);
+  const afterGain = original.map( x => x + gainDbAdj );// Gain適用後
+  // 現在のコンプレッサー設定
+  const cfg = currentCompressorConfig();
+  // Compressor適用後
+  const afterComp = afterGain.map( x => compressorStaticDb(x, cfg) );
+  // Histogramは3分布を全部含む範囲
+  const histogramBounds =
+    niceDbBounds([
+      original,
+      afterGain,
+      afterComp
+    ]);
+
+  // XYグラフはGain後P50付近だけ表示
+  const transferBounds = transferBoundsFromGainDistribution( afterGain );
   drawHistogram(histOriginal,original,
-                histogramBounds,'#fdba74');
-  drawHistogram(histGain,afterGain,
-                histogramBounds,'#fb923c');
-  drawHistogram(histCompressed,afterComp,
-                histogramBounds,'#f97316');
-  drawTransfer(transferCurve,cfg,transferBounds);
+                histogramBounds,'#fdba74'
+  );
+
+  drawHistogram(
+    histGain,
+    afterGain,
+    histogramBounds,
+    '#fb923c'
+  );
+
+  drawHistogram(
+    histCompressed,
+    afterComp,
+    histogramBounds,
+    '#f97316'
+  );
+
+  drawTransfer(
+    transferCurve,
+    cfg,
+    transferBounds
+  );
 }
 
 function transferBoundsFromGainDistribution(afterGain) {
