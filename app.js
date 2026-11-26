@@ -1091,7 +1091,7 @@ async function ensureVisualizationData(t = currentTrack, file = null) {
   try {
     file = file || await ensureTrackFile(t);
     const key = visualizationKey(t, file);
-    //let data = visualizationCache.get(key);
+    let data = visualizationCache.get(key);
 
     const cached = getCachedAnalysis(t, file);
     if (cached?.activeWindows?.length) {
