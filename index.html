@@ -24,6 +24,8 @@
             <button id="analyzeMetadata" type="button" role="menuitem" disabled>🏷 未解析の曲情報を取得</button>
             <label class="menu-file-item" for="fileInput">🎵 MP3を一時選択</label>
             <input id="fileInput" type="file" accept="audio/mpeg,audio/mp3,.mp3" multiple />
+            <label class="menu-file-item" for="folderInput">🗂 PCでフォルダを一時選択</label>
+            <input id="folderInput" type="file" accept="audio/mpeg,audio/mp3,.mp3" webkitdirectory directory multiple />
             <div class="menu-divider"></div>
             <label class="menu-setting-item" for="rowSizeSelect">↕ 曲一覧の大きさ
               <select id="rowSizeSelect" aria-label="曲一覧の行サイズ">

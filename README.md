@@ -48,3 +48,11 @@ MP3を外部へアップロードする処理はありません。自動音響�
 - Compressor ratio slider uses a logarithmic scale: 1, 2, 4, 8, 16 are equally spaced; automatic ratio is capped at 16:1.
 - Volume histograms display P30 / P50 / P90 marker lines.
 - Histogram dBFS X-axis ticks use 10 dB spacing for wider ranges and 5 dB spacing for narrower ranges.
+
+
+## v13 repair notes
+- Analysis cache namespace/version was bumped so old low-window-count results are not reused.
+- Analysis status is shown immediately, and completed status includes active-window count.
+- Live visualization now aims for 100 active windows using the same 100 ms interval as auto analysis, with a 30 s cap.
+- Added a desktop folder fallback using `<input webkitdirectory>` for easy Chrome-on-PC testing.
+- Service worker changed from Cache First to Network First and cache version bumped to v13.

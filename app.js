@@ -3,6 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const audio = $('audio');
 const fileInput = $('fileInput');
+const folderInput = $('folderInput');
 const chooseFolder = $('chooseFolder');
 const refreshFolder = $('refreshFolder');
 const analyzeMetadataButton = $('analyzeMetadata');
@@ -89,7 +90,8 @@ const DIRECTORY_KEY = 'music-directory';
 const LIBRARY_KEY = 'library-cache-v4';
 const SETTINGS_PREFIX = 'local-mp3-player:v8:';
 const V7_PREFIX = 'local-mp3-player:v7:';
-const ANALYSIS_PREFIX = 'local-mp3-player:analysis:v9:';
+const ANALYSIS_PREFIX = 'local-mp3-player:analysis:v13:';
+const ANALYSIS_VERSION = 2;
 const AUTO_PREFS_KEY = 'local-mp3-player:auto-prefs:v8';
 const V6_PREFIX = 'local-mp3-player:v6:';
 const V5_PREFIX = 'local-mp3-player:v5:';
@@ -101,7 +103,7 @@ const LEGACY_PREFIX = 'local-mp3-player:v2:';
 const ANALYSIS_WINDOW_MS = 100;
 const MIN_ACTIVE_WINDOWS = 100;
 const MAX_ACTIVE_WINDOWS = 600;
-const LIVE_ANALYSIS_MAX_SECONDS = 20;
+const LIVE_ANALYSIS_MAX_SECONDS = 30;
 
 let directoryHandle = null;
 let tracks = [];
@@ -682,11 +684,11 @@ function saveAutoPrefs() {
 }
 function analysisCacheKey(t, file) { return `${ANALYSIS_PREFIX}${trackKeyFor(t, file)}`; }
 function getCachedAnalysis(t, file) {
-  try { const x = JSON.parse(localStorage.getItem(analysisCacheKey(t,file)) || 'null'); return x?.version === 1 ? x : null; }
+  try { const x = JSON.parse(localStorage.getItem(analysisCacheKey(t,file)) || 'null'); return x?.version === ANALYSIS_VERSION ? x : null; }
   catch (_) { return null; }
 }
 function saveAnalysis(t, file, result) {
-  try { localStorage.setItem(analysisCacheKey(t,file), JSON.stringify({ version:1, savedAt:Date.now(), ...result })); } catch (_) {}
+  try { localStorage.setItem(analysisCacheKey(t,file), JSON.stringify({ version:ANALYSIS_VERSION, savedAt:Date.now(), ...result })); } catch (_) {}
 }
 function statsFromSamples(samples, windowDb) {
   if (!samples) return null;
@@ -925,14 +927,23 @@ function animateUiControls(target, ms = 1500) {
 async function startAutoAnalysis(t, file) {
   const prefs = getAutoPrefs();
   if (prefs.gainMode === 'off' && !prefs.compressor) { setAnalysisStatus(''); return; }
+
   const runId = ++analysisRunId;
+  setAnalysisStatus('音量を解析する準備中…');
+
   let stats = getCachedAnalysis(t, file);
+
+  // v13以前の少数窓キャッシュや不完全キャッシュは使わず、再解析する。
+  // ただし非常に短い音源などでは100窓に届かない場合があるため、
+  // 現行バージョンのキャッシュ自体は有効とする。
   try {
     if (!stats) {
       stats = await analyzeFileAdaptive(t, file, runId);
       if (!stats || runId !== analysisRunId || currentTrack !== t) return;
       saveAnalysis(t, file, stats);
-    } else setAnalysisStatus('保存済み解析結果を読み込み中…');
+    } else {
+      setAnalysisStatus(`保存済み解析結果を読み込み中…（有音窓 ${stats.activeWindows?.length ?? stats.validWindows ?? 0}個）`);
+    }
     if (runId !== analysisRunId || currentTrack !== t) return;
     const target = suggestAutoParams(stats, prefs);
     const modeText = stats.method === 'live' ? '短時間サンプル' : '全体';
@@ -940,7 +951,7 @@ async function startAutoAnalysis(t, file) {
     await animateUiControls(target, 1500);
     if (runId !== analysisRunId || currentTrack !== t) return;
     saveTrackSettings(file);
-    const details = [`RMS ${Number.isFinite(stats.rmsDb)?stats.rmsDb.toFixed(1):'—'} dB`, `Peak ${Number.isFinite(stats.peakDb)?stats.peakDb.toFixed(1):'—'} dB`];
+    const details = [`RMS ${Number.isFinite(stats.rmsDb)?stats.rmsDb.toFixed(1):'—'} dB`, `Peak ${Number.isFinite(stats.peakDb)?stats.peakDb.toFixed(1):'—'} dB`, `有音窓 ${stats.activeWindows?.length ?? stats.validWindows ?? 0}個`];
     if (prefs.compressor && Number.isFinite(stats.p30) && Number.isFinite(stats.p90)) {
       const src = stats.p90 - stats.p30;
       const est = target.compressor?._estimatedSpan;
@@ -1066,22 +1077,56 @@ async function analyzeVisualizationFull(file, runId) {
   await yieldToUi();
   return { windows:decodedActiveWindows(decoded), method:'full', duration:decoded.duration };
 }
-async function analyzeVisualizationLive(runId, seconds = 12) {
+async function analyzeVisualizationLive(runId) {
   ensureAudioGraph();
   const playing = await waitForPlaying(1800);
-  if (!playing) throw new Error('長尺ファイルは再生中の短時間サンプルで可視化します。再生してからもう一度表示してください。');
-  setVisualizationStatus(`グラフ用の音量分布を解析中…（${seconds}秒サンプル）`);
-  const data = new Float32Array(analysisTap.fftSize); const windows = [];
-  const start = performance.now();
-  while ((performance.now() - start) < seconds * 1000 && runId === visualizationRunId && currentTrack) {
-    analysisTap.getFloatTimeDomainData(data);
-    let sum = 0, count = 0;
-    for (let i = 0; i < data.length; i += 2) { const v=data[i]; sum += v*v; count++; }
-    if (count) { const db = linToDb(Math.sqrt(sum/count)); if (Number.isFinite(db) && db > ACTIVE_WINDOW_FLOOR_DB) windows.push(db); }
-    await new Promise(r => setTimeout(r, 180));
+  if (!playing) {
+    throw new Error('長尺ファイルは再生中のサンプルで可視化します。再生してからもう一度表示してください。');
   }
+
+  setVisualizationStatus(`グラフ用の音量分布を解析中…（目標 ${MIN_ACTIVE_WINDOWS}有音窓）`);
+
+  const data = new Float32Array(analysisTap.fftSize);
+  const windows = [];
+  const start = performance.now();
+
+  while (
+    windows.length < MIN_ACTIVE_WINDOWS &&
+    performance.now() - start < LIVE_ANALYSIS_MAX_SECONDS * 1000 &&
+    runId === visualizationRunId &&
+    currentTrack
+  ) {
+    analysisTap.getFloatTimeDomainData(data);
+
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 2) {
+      const v = data[i];
+      sum += v * v;
+      count++;
+    }
+
+    if (count) {
+      const db = linToDb(Math.sqrt(sum / count));
+      if (Number.isFinite(db) && db > ACTIVE_WINDOW_FLOOR_DB) {
+        windows.push(db);
+      }
+    }
+
+    if (windows.length && windows.length % 10 === 0) {
+      setVisualizationStatus(`グラフ用の音量分布を解析中… 有音窓 ${windows.length}/${MIN_ACTIVE_WINDOWS}`);
+    }
+
+    await new Promise(r => setTimeout(r, ANALYSIS_WINDOW_MS));
+  }
+
   if (runId !== visualizationRunId) throw new DOMException('aborted','AbortError');
-  return { windows, method:'live', duration:seconds };
+
+  return {
+    windows,
+    method:'live',
+    duration:(performance.now() - start) / 1000
+  };
 }
 function visualizationKey(t, file) { return trackKeyFor(t, file); }
 
@@ -1105,13 +1150,17 @@ async function ensureVisualizationData(t = currentTrack, file = null) {
     if (!data) {
       const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
       const fullSafe = file.size <= 24 * 1024 * 1024 && (!duration || duration <= 12 * 60);
-      data = fullSafe ? await analyzeVisualizationFull(file, runId) : await analyzeVisualizationLive(runId, 12);
+      data = fullSafe ? await analyzeVisualizationFull(file, runId) : await analyzeVisualizationLive(runId);
       if (runId !== visualizationRunId || currentTrack !== t) return;
       visualizationCache.set(key, data);
     }
     currentVisualization = { key, ...data };
     const mode = data.method === 'live' ? '短時間サンプル' : '全体';
-    setVisualizationStatus(`表示中：${mode} / 有音窓 ${data.windows.length}個`, 'success');
+    if (data.windows.length < MIN_ACTIVE_WINDOWS) {
+      setVisualizationStatus(`表示中：${mode} / 有音窓 ${data.windows.length}個（100個未満。解析結果の安定性は低めです）`, 'warn');
+    } else {
+      setVisualizationStatus(`表示中：${mode} / 有音窓 ${data.windows.length}個`, 'success');
+    }
     requestAnimationFrame(redrawVisualizations);
   } catch (err) {
     if (err?.name === 'AbortError') return;
@@ -1450,6 +1499,52 @@ grantFolderPermission.addEventListener('click', async () => {
     }
   } catch (err) { console.error(err); }
 });
+folderInput.addEventListener('change', async () => {
+  closeMenus();
+  metadataRunId++;
+
+  const files = Array.from(folderInput.files || [])
+    .filter(f => isMp3Name(f.name) || f.type === 'audio/mpeg');
+
+  if (!files.length) return;
+
+  directoryHandle = null;
+  cachedFolderName = files[0]?.webkitRelativePath?.split('/')[0] || 'PCフォルダ';
+  permissionBox.classList.add('hidden');
+
+  tracks = files.map(file => {
+    const rel = file.webkitRelativePath || file.name;
+    const rootPrefix = cachedFolderName && rel.startsWith(cachedFolderName + '/')
+      ? cachedFolderName.length + 1
+      : 0;
+    const path = rootPrefix ? rel.slice(rootPrefix) : rel;
+
+    return {
+      handle:null,
+      file,
+      path,
+      name:file.name,
+      size:file.size,
+      lastModified:file.lastModified,
+      title:file.name.replace(/\.mp3$/i,''),
+      artist:'',
+      album:'',
+      metadataLoaded:false,
+      artworkBlob:null,
+      artworkScanned:false
+    };
+  });
+
+  viewMode = 'folder';
+  viewPath = [];
+  viewTabs.forEach(btn => btn.classList.toggle('active', btn.dataset.view === 'folder'));
+
+  updateLibrarySummary(cachedFolderName);
+  renderLibrary();
+  setMetadataStatus(`PCフォルダから ${tracks.length}曲を一時読み込みしました。`);
+  folderInput.value = '';
+});
+
 fileInput.addEventListener('change', async () => {
   closeMenus(); metadataRunId++;
   const files = Array.from(fileInput.files || []).filter(f => isMp3Name(f.name) || f.type === 'audio/mpeg'); if (!files.length) return;
@@ -1533,4 +1628,15 @@ async function restoreDirectoryAndCache() {
 
 window.addEventListener('beforeunload', () => { metadataRunId++; analysisRunId++; visualizationRunId++; if (objectUrl) URL.revokeObjectURL(objectUrl); clearArtwork(); });
 prevTrack.disabled = true; nextTrack.disabled = true; setLoopMode('one'); setDrawerExpanded(false); setMediaActionHandlers(); applyAudioSettings(); renderLibrary(); restoreDirectoryAndCache();
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(console.error));
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', async () => {
+    try {
+      const registration = await navigator.serviceWorker.register('./service-worker.js', {
+        updateViaCache:'none'
+      });
+      registration.update().catch(() => {});
+    } catch (err) {
+      console.error('Service Worker registration failed:', err);
+    }
+  });
+}
